@@ -1,0 +1,13 @@
+/build/
+/.env/
+__pycache__/
+*.pyc
+.DS_Store
+# sd2psx worktrees (backed by ~/git/sd2psx/firmware)
+/firmware/gui-v2/
+/firmware/mmce-fs/
+# PS2 SDK build outputs (docker run ... make in sdk/ps2)
+/sdk/ps2/**/obj/
+/sdk/ps2/ee/lib/
+/sdk/ps2/iop/irx/
+/sdk/ps2/**/*.elf
