@@ -240,6 +240,46 @@ static void test_reset(void)
     assert(console.active);
 }
 
+/* A console that powers up again with the same session ID (fixed seed) is
+   a new session: the adapter drops the old sequence state. Calibration
+   probes (HELLO with window 0) in a running session are not. */
+static void test_same_session_restart(void)
+{
+    static dl_link console, adapter;
+    connect(&console, &adapter, 0x0e2b0e0b);
+    uint8_t byte = 0x42, out[DL_PAYLOAD_MAX];
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(dl_link_queue(&console, &byte, 1) && dl_link_queue(&adapter, &byte, 1));
+        for (unsigned j = 0; j < 4; ++j)
+            exchange(&console, &adapter, false, false);
+        assert(dl_link_take(&adapter, out, sizeof(out)) == 1);
+        assert(dl_link_take(&console, out, sizeof(out)) == 1);
+    }
+    uint32_t starts = adapter.starts;
+    assert(adapter.established && adapter.next_rx == 3);
+
+    /* Probe: HELLO with window 0 and no acknowledgement. */
+    uint8_t tx[DL_FRAME_MAX], rx[DL_FRAME_MAX];
+    dl_frame probe = {.type = DL_HELLO, .session = 0x0e2b0e0b, .length = DL_HELLO_PAYLOAD,
+                      .payload = {DL_PAYLOAD_MAX & 0xff, DL_PAYLOAD_MAX >> 8}};
+    size_t tx_length = dl_frame_encode(&probe, DL_SIO_ID, tx);
+    size_t rx_length = dl_link_prepare(&adapter, rx);
+    assert(dl_link_complete(&adapter, rx, tx, tx_length > rx_length ? tx_length : rx_length));
+    assert(adapter.starts == starts && adapter.next_rx == 3);
+
+    /* Power cycle: the console starts over with the same ID. */
+    dl_link_init(&console, DL_INITIATOR);
+    assert(dl_link_start(&console, 0x0e2b0e0b));
+    for (unsigned i = 0; i < 3; ++i)
+        exchange(&console, &adapter, false, false);
+    assert(console.active && adapter.active && adapter.starts == starts + 1);
+    assert(dl_link_queue(&console, &byte, 1) && dl_link_queue(&adapter, &byte, 1));
+    for (unsigned j = 0; j < 4; ++j)
+        exchange(&console, &adapter, false, false);
+    assert(dl_link_take(&adapter, out, sizeof(out)) == 1);
+    assert(dl_link_take(&console, out, sizeof(out)) == 1);
+}
+
 static void test_usb_recovery(void)
 {
     dl_usb_decoder decoder = {0};
@@ -272,5 +312,6 @@ int main(int argc, char **argv)
     test_streaming();
     test_loss_and_wrap();
     test_reset();
+    test_same_session_restart();
     test_usb_recovery();
 }
