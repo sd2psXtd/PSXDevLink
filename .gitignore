@@ -3,7 +3,7 @@
 __pycache__/
 *.pyc
 .DS_Store
-# sd2psx worktrees (backed by ~/git/sd2psx/firmware)
+# local sd2psx firmware worktrees
 /firmware/gui-v2/
 /firmware/mmce-fs/
 # PS2 SDK build outputs (docker run ... make in sdk/ps2)

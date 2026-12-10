@@ -10,7 +10,7 @@ PC through a dedicated USB CDC connection.
 | Protocol | [v1](docs/protocol.md): variable-length frames, go-back-N link window, application packets with TTY. Portable C and Python codecs, simulator, golden vectors, C/Python interop test. |
 | Firmware | sd2psx `feature/v2` has a **DevLink** boot mode (PS1 or PS2 transport) with fast ACK, a second CDC data port and a PSRAM backlog. See the [firmware notes](docs/firmware.md). |
 | PS1 SDK | [`dl_device` device](docs/ps1-sdk.md) for any PS1 program: link, rate calibration, TTY in/out, request handler, events. |
-| PS1 | Console loader (PS-X EXE and mid-boot cheat-cartridge ROM with on-screen log and BOOT.EXE/BIOS fallback) lives in its own repository, [`ps1-devlink-loader`](../../tmp/snac/ps1-devlink-loader) (`~/tmp/snac/ps1-devlink-loader`). |
+| PS1 | Console loader (PS-X EXE and mid-boot cheat-cartridge ROM with on-screen log and BOOT.EXE/BIOS fallback) lives in its own repository, `ps1-devlink-loader`. |
 | PS2 SDK | [`devlink.irx`](docs/ps2-sdk.md) IOP module (SIO2 through sio2man, `tty` driver, SIF RPC), `libdevlink` EE client, `devlink-loader.elf` (ps2link counterpart: EE ELF and IRX upload, run, reset) and a TTY example. Tested on a retail PS2: link, ELF run, TTY, repeated run/reset. |
 | Host | CLI (`info`, `status`, `wait`, `ping`, `upload`, `run --tty`, `reset`, `tty`, `send`, `--json`, port discovery), local socket daemon with TTY buffer, optional stdio MCP server. |
 
@@ -19,18 +19,14 @@ PC through a dedicated USB CDC connection.
 | Path | Contents |
 | --- | --- |
 | `devlink/`, `include/`, `src/`, `tests/` | Host CLI, daemon and MCP server, shared protocol and native tests. |
-| `sdk/ps1/` | PS1 console SDK ([guide](docs/ps1-sdk.md)). The PS1 loader lives in `~/tmp/snac/ps1-devlink-loader`. |
+| `sdk/ps1/` | PS1 console SDK ([guide](docs/ps1-sdk.md)). The PS1 loader lives in the separate `ps1-devlink-loader` repository. |
 | `sdk/ps2/` | PS2 SDK: `iop/` (`devlink.irx`), `ee/` (`libdevlink`), `loader/`, `examples/ttytest/`, Docker build ([guide](docs/ps2-sdk.md)). |
 | `platform/ps2/` | EE ELF preflight shared by the PS2 loader and the native tests. |
-| `firmware/mmce-fs/` | Current sd2psXtd DevLink worktree on `feat/devlink-mmce-fs`. |
-| `firmware/gui-v2/` | Earlier sd2psXtd DevLink worktree on `feat/devlink-mode`. |
-| `build/ps1/` | Bootable launcher EXE, cartridge ROM and smoke EXE. The earlier patched MMCE test fixture is under `build/ps1/fixtures/`. |
-| `build/firmware/mmce-fs/`, `build/firmware/gui-v2/` | Flashable UF2 images grouped by firmware baseline. |
+| `build/` | Local build output (not tracked). |
 | `docs/` | [Current status and all work packages](docs/work-packages.md), the [original plan](docs/original-plan.md), protocol and platform research. |
 
-Both firmware folders are linked Git worktrees backed by `~/git/sd2psx/firmware`.
-Their DevLink changes are local. Use a fresh CMake build directory after moving
-any worktree since existing CMake caches store absolute paths.
+The firmware side lives in the sd2psXtd firmware repository (branch
+`feature/v2`, see the [firmware notes](docs/firmware.md)).
 
 ## Build and run the simulator
 
@@ -96,7 +92,7 @@ are base64 and each upload chunk carries 1–219 decoded bytes. [pySerial 3.5 (B
 
 ## Console targets and hardware qualification
 
-Build the PS1 images in `~/tmp/snac/ps1-devlink-loader` (`make`, see its README).
+Build the PS1 images in the `ps1-devlink-loader` repository (`make`, see its README).
 Build the PS2 SDK with `docker build -t psxdevlink-ps2 sdk/ps2` and
 `docker run --rm -v "$PWD":/work -w /work/sdk/ps2 psxdevlink-ps2 make`
 ([PS2 SDK](docs/ps2-sdk.md)). The RP2040 firmware builds independently. Console bus timing and

@@ -59,12 +59,11 @@ low through most of each byte and rises before the final clock edge.
 
 ## sd2psXtd integration
 
-The [current worktree](../firmware/mmce-fs/) uses `feat/mmce_fs` at
-`ecb88300dcda9b1e1d92c0dbb0f376c9d5a648f6`. The [earlier worktree](../firmware/gui-v2/)
-uses `feat/GUI_v2` at `9b36a3f76f1080f33d7bb6fa936ef25d8367c453`. The table
-below pins the `develop` revision used for the initial collision and protection
-survey. The [project layout](../README.md#project-layout) lists the preserved
-UF2 images.
+DevLink is developed on the sd2psXtd firmware branch `feature/v2`. The
+earlier prototypes were built on `feat/mmce_fs` at
+`ecb88300dcda9b1e1d92c0dbb0f376c9d5a648f6` and `feat/GUI_v2` at
+`9b36a3f76f1080f33d7bb6fa936ef25d8367c453`. The table below pins the
+`develop` revision used for the initial collision and protection survey.
 
 - Select **Boot Mode → DevLink** with **DevLink Bus → PS1** or **PS2**.
   The corresponding INI keys are `[General] Mode=DevLink` and
@@ -99,20 +98,19 @@ UF2 images.
   is one DMA with a 2 ms timeout; a PSRAM failure disables the backlog
   instead of stalling core 0. PSRAM is initialised in DevLink mode for this.
 
-## Build the `mmce_fs` images
+## Build the firmware
 
-From the project root, configure fresh build directories with CMake, Ninja,
-Arm GNU Toolchain and `picotool` available. The moved worktrees' previous
-CMake caches still point to their original locations.
+From a checkout of the sd2psXtd firmware on `feature/v2`, with CMake, Ninja,
+Arm GNU Toolchain and `picotool` available:
 
 ```sh
-cmake -G Ninja -S firmware/mmce-fs -B build/firmware/local-sd2psx \
+cmake -G Ninja -S . -B build/sd2psx \
   -DVARIANT=SD2PSX -DDEBUG_USB_UART=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/firmware/local-sd2psx
+cmake --build build/sd2psx
 
-cmake -G Ninja -S firmware/mmce-fs -B build/firmware/local-pmczero \
+cmake -G Ninja -S . -B build/pmczero \
   -DVARIANT=PMCZero -DCMAKE_BUILD_TYPE=Release
-cmake --build build/firmware/local-pmczero
+cmake --build build/pmczero
 ```
 
 If CMake needs an explicit tool location, set `PICO_TOOLCHAIN_PATH` to the
@@ -122,9 +120,7 @@ Arm toolchain's `bin` directory and `picotool_DIR` to the directory containing
 The firmware build normally downloads the PS1, PS2 and arcade game databases.
 If the downloads are unavailable, the build also accepts same-date cached ARM
 objects named `gamedb*_YYYYMMDD.o` in the CMake build directory's `database/`
-subdirectory. The previous builds under `firmware/mmce-fs/build/` retain those
-objects. Both board builds were verified from the relocated source using those
-cached database objects.
+subdirectory.
 
 ## Hardware checks before freezing the format
 

@@ -65,8 +65,8 @@ psx-spx
 
 Relevant firmware sources:
 
-- [PS1 memory-card dispatcher](https://github.com/sd2psXtd/firmware/blob/develop/src/ps1/ps1_memory_card.c?utm_source=chatgpt.com)
-- [PS2 memory-card dispatcher](https://github.com/sd2psXtd/firmware/blob/develop/src/ps2/card_emu/ps2_memory_card.c?utm_source=chatgpt.com)
+- [PS1 memory-card dispatcher](https://github.com/sd2psXtd/firmware/blob/develop/src/ps1/ps1_memory_card.c)
+- [PS2 memory-card dispatcher](https://github.com/sd2psXtd/firmware/blob/develop/src/ps2/card_emu/ps2_memory_card.c)
 
 I would provisionally define:
 
@@ -299,9 +299,9 @@ The current `develop` branch configures one CDC instance in `tusb_config.h`, and
 
 Relevant sources:
 
-- [USB descriptors](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/usb_descriptors.c?utm_source=chatgpt.com)
-- [TinyUSB configuration](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/tusb_config.h?utm_source=chatgpt.com)
-- [USB session management](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/usb_session.h?utm_source=chatgpt.com)
+- [USB descriptors](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/usb_descriptors.c)
+- [TinyUSB configuration](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/tusb_config.h)
+- [USB session management](https://github.com/sd2psXtd/firmware/blob/develop/src/usb/usb_session.h)
 
 This is preferable to multiplexing the existing serial console because firmware logs must not contaminate the binary data stream.
 
@@ -330,7 +330,7 @@ The implementation should work without PSRAM and without accessing the SD card. 
 
 There is one particularly important consideration in your current implementation.
 
-The [PS2 PIO backend](https://github.com/sd2psXtd/firmware/blob/develop/src/ps2/card_emu/ps2_card_backend_pio.c?utm_source=chatgpt.com) currently keeps the outputs in a protected state until the console has been identified through the standard PS2 `0x81 0x11` probe.
+The [PS2 PIO backend](https://github.com/sd2psXtd/firmware/blob/develop/src/ps2/card_emu/ps2_card_backend_pio.c) currently keeps the outputs in a protected state until the console has been identified through the standard PS2 `0x81 0x11` probe.
 
 DevLink must not bypass this protection.
 
@@ -428,8 +428,8 @@ Instead of having to manually start an executable every time, the PS1 should boo
 
 I would investigate the ROM startup and packaging implementations of:
 
-- [Unirom](https://unirom.github.io/?utm_source=chatgpt.com)
-- [PCSX-Redux](https://github.com/grumpycoders/pcsx-redux?utm_source=chatgpt.com)
+- [Unirom](https://unirom.github.io/)
+- [PCSX-Redux](https://github.com/grumpycoders/pcsx-redux)
 - Existing PS1 expansion-ROM bootstraps.
 
 Unirom already demonstrates booting from several Action Replay, GameShark and Xplorer cartridge variants. A 128 KiB ROM target would cover many common cartridges.&#x20;
