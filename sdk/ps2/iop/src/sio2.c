@@ -5,7 +5,14 @@
  * the standard 0x81 0x11 probe (4 bytes, PIO), which opens the adapter's
  * 25 ms window, then the 256-byte DevLink frame in both directions by DMA.
  * Requires a sio2man with sio2_transfer_reset (rom0:XSIO2MAN or ps2sdk's
- * sio2man.irx). */
+ * sio2man.irx).
+ *
+ * Uses the "2" exports (47, 49, 50) of the version 1 interface. ps2sdk's
+ * sio2man maps the plain sio2_mc_transfer_init (24) of that interface to its
+ * SDK 1.3x mode, where sio2_transfer releases the lock after each transfer:
+ * the frame would then run unlocked, the lock would be released twice per
+ * exchange, and mcman's transfers would interleave with ours (mcman sees
+ * no card, and a transfer eventually waits forever for its interrupt). */
 #include "irx_imports.h"
 #include "devlink_iop.h"
 
@@ -75,22 +82,22 @@ size_t dl_sio2_exchange(void *context, unsigned slot, uint16_t rate, const uint8
     frame_td.out_dma.count = 1;
 
     bool ok;
-    sio2_mc_transfer_init();
+    sio2_mc_transfer_init2();
     memset(probe_in, 0xee, sizeof(probe_in));
-    (void)sio2_transfer(&probe_td);
+    (void)sio2_transfer2(&probe_td);
     ok = completed(&probe_td) && probe_in[2] == 0x2b && probe_in[3] == 0x55;
     ++dl_sio2.tries;
     dl_sio2.probe_stat = probe_td.stat6c;
     dl_sio2.probe_bytes = bytes4(probe_in);
     if (ok) {
         ++dl_sio2.probe_ok;
-        (void)sio2_transfer(&frame_td);
+        (void)sio2_transfer2(&frame_td);
         ok = completed(&frame_td);
         dl_sio2.frame_stat = frame_td.stat6c;
         dl_sio2.frame_bytes = bytes4(frame_in);
         dl_sio2.frame_ok += ok;
     }
-    sio2_transfer_reset();
+    sio2_transfer_reset2();
 
     if (!ok) {
         return 0;
