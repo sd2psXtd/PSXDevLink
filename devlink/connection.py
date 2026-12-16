@@ -5,8 +5,8 @@ simulator) and a reader thread that decodes USB records:
 
 - LINK records update `link` (up, console session, console receive limit).
   The adapter sends one first after the port opens and one on every change.
-  A new console session (console reset, new program) does not close the
-  connection; requests waiting on the old session fail.
+  A new console session or a link interruption invalidates pending requests
+  without closing the data port.
 - RESPONSE packets complete the matching request. Responses nobody waits for
   (from before this connection, or a previous session) are dropped.
 - Everything else (TTY output, console events and requests) goes to `on_packet`,
@@ -16,12 +16,14 @@ While no host has the port open, the adapter keeps the console's output and
 delivers it when a host connects, as a USB Gecko does.
 """
 
+import math
 import queue
+import secrets
 import threading
 import time
 
 from .app import EVENT, REQUEST, RESPONSE, Packet
-from .usb import Decoder, Record, USBKind, parse_link
+from .usb import MAX_WIRE, Decoder, Record, USBKind, parse_link
 
 _DTR_RESET_SECONDS = 0.15
 
@@ -51,8 +53,8 @@ def open_serial(port, timeout=5.0):
 
 class Connection:
     def __init__(self, stream, *, timeout=5.0, on_packet=None, on_link=None):
-        if timeout <= 0:
-            raise ValueError('timeout must be positive')
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('timeout must be positive and finite')
         self.stream = stream
         self.timeout = timeout
         self.on_packet = on_packet
@@ -61,9 +63,11 @@ class Connection:
         self.link = None          # (up, session, rx_max) once announced
         self.errors = 0           # undecodable records
         self._cond = threading.Condition()
-        self._waiting = {}        # request ID -> (session, response or None)
-        self._next_id = 0
+        self._generation = 0
+        self._waiting = {}        # request ID -> (generation, command, response or None)
+        self._next_id = secrets.randbelow(0xffffffff)
         self._write_lock = threading.Lock()
+        self._partial_write = False
         self._closed = False
         self._failure = None
         self._reader = threading.Thread(target=self._read_loop, name='devlink-reader', daemon=True)
@@ -96,6 +100,9 @@ class Connection:
         if record.kind == USBKind.LINK:
             link = parse_link(record.payload)
             with self._cond:
+                previous = self.link
+                if previous is None or previous[0] != link[0] or (link[0] and previous[1] != link[1]):
+                    self._generation += 1
                 self.link = link
                 self._cond.notify_all()
             if self.on_link:
@@ -109,8 +116,8 @@ class Connection:
         if packet.kind == RESPONSE:
             with self._cond:
                 entry = self._waiting.get(packet.request_id)
-                if entry and entry[1] is None and entry[2] == packet.command:
-                    self._waiting[packet.request_id] = (entry[0], packet, entry[2])
+                if entry == (self._generation, packet.command, None):
+                    self._waiting[packet.request_id] = (self._generation, packet.command, packet)
                     self._cond.notify_all()
             return
         if self.on_packet:
@@ -131,68 +138,106 @@ class Connection:
         link = self.link
         return link[1] if link and link[0] else 0
 
-    def wait_link(self, timeout=None):
-        """Wait until the console link is up; return the session."""
-        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+    def _deadline(self, timeout):
+        timeout = self.timeout if timeout is None else timeout
+        if not math.isfinite(timeout):
+            raise ValueError('timeout must be finite')
+        return time.monotonic() + timeout
+
+    def _wait_link(self, deadline, *, after_generation=None, after_session=None):
         with self._cond:
-            while not (self.link and self.link[0]):
+            while True:
                 self._check()
+                if (self.link and self.link[0] and self._generation != after_generation
+                        and self.link[1] != after_session):
+                    return self.link[1], self._generation
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    if after_generation is not None or after_session is not None:
+                        raise TimeoutError('DevLink console did not reconnect')
                     raise TimeoutError('DevLink console link is not up')
                 self._cond.wait(remaining)
-            return self.link[1]
+
+    def wait_link(self, timeout=None):
+        """Wait until the console link is up and return its session ID."""
+        return self._wait_link(self._deadline(timeout))[0]
 
     def wait_session_change(self, session, timeout=None):
-        """Wait until the link is up with a session other than `session`."""
-        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
-        with self._cond:
-            while not (self.link and self.link[0] and self.link[1] != session):
-                self._check()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('DevLink console did not start a new session')
-                self._cond.wait(remaining)
-            return self.link[1]
+        """Wait until the link is up with a session ID other than `session`."""
+        return self._wait_link(self._deadline(timeout), after_session=session)[0]
+
+    def wait_generation(self, timeout=None):
+        """Wait for the link and return a token that identifies this link lifetime."""
+        return self._wait_link(self._deadline(timeout))[1]
+
+    def wait_generation_change(self, generation, timeout=None):
+        """Wait for a new link lifetime and return its generation, even if its session ID is reused."""
+        return self._wait_link(self._deadline(timeout), after_generation=generation)[1]
+
+    def _check_generation(self, generation):
+        self._check()
+        if self._generation != generation or not (self.link and self.link[0]):
+            raise ConnectionError('DevLink console session ended during operation')
 
     # ------------------------------------------------------------------ writing
 
-    def send(self, packet, timeout=None):
-        """Send one packet (request ID kept as given) once the link is up."""
-        self.wait_link(timeout)
+    def _send(self, packet, deadline, generation):
         wire = Record(USBKind.DATA, packet.encode()).encode()
-        with self._write_lock:
-            self._check()
+        if not self._write_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError('DevLink serial write timed out')
+        try:
+            if self._partial_write:
+                # Overflow and discard any partial record left by an interrupted write.
+                wire = b'\x01' * MAX_WIRE + b'\0' + wire
             offset = 0
             while offset < len(wire):
+                with self._cond:
+                    self._check_generation(generation)
+                    if deadline <= time.monotonic():
+                        raise TimeoutError('DevLink serial write timed out')
+                had_partial_record = self._partial_write
+                self._partial_write = True
                 count = self.stream.write(wire[offset:])
-                if not isinstance(count, int) or count < 0:
+                if not isinstance(count, int) or not 0 <= count <= len(wire) - offset:
                     raise OSError('invalid serial write result')
+                if not count:
+                    self._partial_write = had_partial_record
+                    with self._cond:
+                        self._cond.wait(min(0.001, max(0, deadline - time.monotonic())))
                 offset += count
+            self._partial_write = False
+        finally:
+            self._write_lock.release()
 
-    def request(self, packet, timeout=None):
-        """Send a request (a fresh request ID is assigned) and wait for its
-        response packet. Fails if the console session changes meanwhile."""
-        timeout = self.timeout if timeout is None else timeout
-        session = self.wait_link(timeout)
+    def send(self, packet, timeout=None, *, generation=None):
+        """Send one packet on the given link generation, waiting for a link if omitted."""
+        deadline = self._deadline(timeout)
+        if generation is None:
+            _, generation = self._wait_link(deadline)
+        self._send(packet, deadline, generation)
+
+    def request(self, packet, timeout=None, *, generation=None):
+        """Send with a fresh request ID and wait for a response on the same link generation."""
+        deadline = self._deadline(timeout)
+        if generation is None:
+            _, generation = self._wait_link(deadline)
         with self._cond:
+            self._check_generation(generation)
             self._next_id = self._next_id % 0xffffffff + 1
             request_id = self._next_id
-            self._waiting[request_id] = (session, None, packet.command)
+            self._waiting[request_id] = (generation, packet.command, None)
         try:
-            self.send(Packet(packet.command, REQUEST, 0, request_id, packet.run_id, packet.body),
-                      timeout)
-            deadline = time.monotonic() + timeout
+            self._send(Packet(packet.command, REQUEST, 0, request_id, packet.run_id, packet.body),
+                       deadline, generation)
             with self._cond:
                 while True:
-                    self._check()
-                    _, response, _ = self._waiting[request_id]
+                    _, _, response = self._waiting[request_id]
+                    # RESET and EXECUTE can end the link after replying.
                     if response is not None:
                         if response.run_id != packet.run_id:
                             raise ValueError('response does not match request')
                         return response
-                    if not (self.link and self.link[0] and self.link[1] == session):
-                        raise ConnectionError('DevLink console session ended during request')
+                    self._check_generation(generation)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError('DevLink request 0x%04x timed out' % packet.command)

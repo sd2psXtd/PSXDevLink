@@ -132,7 +132,7 @@ static bool make_arguments(const uint8_t *body, size_t length)
     return true;
 }
 
-static enum dl_app_status start_elf(void)
+static enum dl_app_status prepare_elf(void)
 {
     devlink_ps2_range allowed = {APP_START, (uint32_t)(uintptr_t)upload.buffer};
     devlink_ps2_elf_plan plan;
@@ -160,23 +160,29 @@ static enum dl_app_status start_elf(void)
     if (id < 0) {
         return DL_APP_BUSY;
     }
-    /* Started by start_program() after the response has gone out: the
-     * program's SifInitRpc moves the IOP's SIF command buffer to its own
-     * copy, which would race with the response RPC. */
+    /* Keep the thread dormant until the link ACK and EE RPC handoff have
+     * completed. The program's SifInitRpc takes over the IOP command buffer. */
     program_thread = id;
     program_args.pid = id;
-    upload.state = RUNNING;
     return DL_APP_OK;
 }
 
-static void start_program(void)
+static void start_program(uint32_t session, const dl_packet *request)
 {
-    if (StartThread(program_thread, &program_args) < 0) {
-        DeleteThread(program_thread);
-        program_thread = -1;
-        reset_upload();
-        say("Could not start the program");
+    bool acked = dl_ee_execute_ack(session, request) == 1;
+    if (acked && StartThread(program_thread, &program_args) >= 0) {
+        /* From here on RESET comes through the mailbox and the program
+         * owns the EE's SIF RPC state. */
+        upload.state = RUNNING;
+        scr_printf("Program started\n");
+        for (;;) {
+            SleepThread();
+        }
     }
+    DeleteThread(program_thread);
+    program_thread = -1;
+    (void)dl_ee_attach(IDENTITY);
+    say(acked ? "Could not start the program" : "Execute response was not acknowledged");
 }
 
 static enum dl_app_status start_irx(const uint8_t *body, size_t length, uint8_t *reply,
@@ -194,7 +200,7 @@ static enum dl_app_status start_irx(const uint8_t *body, size_t length, uint8_t 
 }
 
 /* ------------------------------------------------------- reset mailbox
- * devlink.irx answers the host's RESET itself and writes
+ * devlink.irx answers the host's RESET itself and, after the link ACK, writes
  * DL_PS2_MAILBOX_RESET here by SIF DMA. Our own SIF0 DMA handler sees it
  * even while the program has replaced the SIF RPC state, and wakes the
  * reset thread (ps2link's model). */
@@ -283,7 +289,6 @@ static void delete_other_threads(void)
 static void restart(void)
 {
     scr_printf("Reset requested\n");
-    spin_us(100000); /* let devlink.irx send the response */
     delete_other_threads();
     program_thread = -1;
     SifInitRpc(0);
@@ -308,8 +313,11 @@ static void restart(void)
 /* -------------------------------------------------------------- requests */
 
 static enum dl_app_status handle(const dl_packet *p, uint8_t *reply, size_t *reply_length,
-                                 bool *restart_after, bool *start_after)
+                                 bool *start_after)
 {
+    if (!reply && p->command != DL_CMD_UPLOAD_DATA) {
+        return DL_APP_NOT_SUPPORTED;
+    }
     switch (p->command) {
     case DL_CMD_GET_STATUS:
         reply[0] = upload.state == RECEIVING ? 1 : upload.state == READY ? 2 : 0;
@@ -385,16 +393,10 @@ static enum dl_app_status handle(const dl_packet *p, uint8_t *reply, size_t *rep
         if (!make_arguments(p->body, p->length)) {
             return DL_APP_INVALID;
         }
-        enum dl_app_status status = start_elf();
-        if (status == DL_APP_OK) {
-            say("Program started");
-            *start_after = true;
-        }
+        enum dl_app_status status = prepare_elf();
+        *start_after = status == DL_APP_OK;
         return status;
     }
-    case DL_CMD_RESET:
-        *restart_after = true;
-        return DL_APP_OK;
     default:
         return DL_APP_NOT_SUPPORTED;
     }
@@ -419,30 +421,17 @@ static void loader_thread(void *argument)
         dl_packet packet;
         while (dl_ee_next(&batch, &packet)) {
             size_t reply_length = 0;
-            bool restart_after = false, start_after = false;
+            bool start_after = false;
             bool request = packet.kind == DL_APP_REQUEST;
             if (!request && packet.kind != DL_APP_EVENT) {
                 continue;
             }
             enum dl_app_status status =
-                handle(&packet, request ? reply : NULL, &reply_length, &restart_after, &start_after);
-            if (request) {
-                (void)dl_ee_respond(status, reply, reply_length);
-            }
+                handle(&packet, request ? reply : NULL, &reply_length, &start_after);
             if (start_after) {
-                /* From here on the program owns the EE's SIF RPC state:
-                 * no more RPC from the loader (RESET comes by mailbox). */
-                (void)dl_ee_detach();
-                spin_us(50000); /* let devlink.irx send the response */
-                start_program();
-                if (program_thread >= 0) {
-                    for (;;) {
-                        SleepThread();
-                    }
-                }
-            }
-            if (restart_after) {
-                restart();
+                start_program(batch.session, &packet);
+            } else if (request) {
+                (void)dl_ee_respond(status, reply, reply_length);
             }
         }
     }

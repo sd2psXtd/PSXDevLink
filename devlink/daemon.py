@@ -108,6 +108,7 @@ class Daemon:
         self.transport, self.client, self.timeout = connection, Client(connection), timeout
         self.tty = bytearray()
         self.tty_start = 0          # absolute offset of tty[0]
+        self._upload = None        # (run ID, link generation) of the last multipart BEGIN
         connection.on_packet = self._packet
         self.listener = None
         self.identity = None
@@ -178,6 +179,10 @@ class Daemon:
             receipt = self.client.deploy(data, target, 1, args)
             return {'data': base64.b64encode(receipt).decode()}
         run = _uint(message['run_id'], 32, True) if 'run_id' in message else 0
+        generation = None
+        if op in ('upload_data', 'upload_end', 'upload_abort', 'execute'):
+            if self._upload and self._upload[0] == run:
+                generation = self._upload[1]
         body = b''
         commands = {'info': GET_INFO, 'status': GET_STATUS, 'ping': PING,
                     'upload_begin': BEGIN, 'upload_data': DATA, 'upload_end': END,
@@ -192,18 +197,22 @@ class Daemon:
             if size > 16 * 1024 * 1024:
                 raise ValueError('upload exceeds 16 MiB broker limit')
             body = struct.pack('<BII', target, size, _uint(message['crc32'], 32))
+            generation = self.transport.wait_generation()
         elif op == 'upload_data':
             chunk = _binary(message['data'], DATA_STEP)
             if not chunk:
                 raise ValueError('empty upload chunk')
-            self.client.event(DATA, struct.pack('<I', _uint(message['offset'], 32)) + chunk, run)
+            self.client.event(DATA, struct.pack('<I', _uint(message['offset'], 32)) + chunk,
+                              run, generation=generation)
             return {'data': '', 'simulated': self.simulated}
         elif op == 'execute':
             args = message['arguments']
             if not isinstance(args, list) or any(not isinstance(a, str) for a in args):
                 raise ValueError('invalid execute arguments')
             body = encode_arguments(args)
-        response = self.client.request(commands[op], body, run)
+        response = self.client.request(commands[op], body, run, generation=generation)
+        if op == 'upload_begin':
+            self._upload = run, generation
         return {'data': base64.b64encode(response).decode(), 'simulated': self.simulated}
 
     @property

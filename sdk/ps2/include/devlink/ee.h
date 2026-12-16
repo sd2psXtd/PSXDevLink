@@ -45,7 +45,7 @@ int dl_ee_status(dl_ps2_status *status);
 int dl_ee_attach(const char *identity);
 int dl_ee_detach(void);
 /* Loader use: devlink.irx answers the host's RESET itself and signals it by
- * SIF DMA to `mailbox` (16 bytes, 64-byte aligned; NULL: off). */
+ * SIF DMA to `mailbox` (16 bytes, 64-byte aligned; NULL: off) after the ACK. */
 int dl_ee_set_mailbox(void *mailbox);
 
 /* Returns bytes accepted (waits up to ~0.2 s while the ring is full and a
@@ -64,5 +64,9 @@ bool dl_ee_next(dl_ee_batch *batch, dl_packet *packet);
 /* Answers the request the device holds (one at a time, in order).
  * 1 answered, 0 nothing waiting, < 0 error. */
 int dl_ee_respond(enum dl_app_status status, const void *body, size_t length);
+/* Loader use: respond OK to this EE EXECUTE request and wait for its link
+ * ACK. 1 on ACK and detach, 0 on rejection, link loss or a one-second
+ * timeout, < 0 on RPC error. */
+int dl_ee_execute_ack(uint32_t session, const dl_packet *request);
 
 #endif

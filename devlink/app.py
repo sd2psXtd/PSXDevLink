@@ -6,7 +6,9 @@ Requests get exactly one response with the same command, request ID and
 run ID. Events get none. See docs/protocol.md.
 """
 from dataclasses import dataclass
+import secrets
 import struct
+import time
 import zlib
 
 from .frame import PAYLOAD_SIZE
@@ -75,39 +77,59 @@ class Client:
     def __init__(self, connection):
         self.connection = connection
 
-    def request(self, command, body=b'', run_id=0, timeout=None):
+    def request(self, command, body=b'', run_id=0, timeout=None, *, generation=None):
+        if command in (BEGIN, EXECUTE, RESET, ABORT):
+            deadline = time.monotonic() + (self.connection.timeout if timeout is None else timeout)
+            if generation is None:
+                generation = self.connection.wait_generation(timeout)
+            challenge = secrets.token_bytes(8)
+            # A matching echo proves the console answered on this generation.
+            if self._request(PING, challenge, 0, deadline - time.monotonic(), generation) != challenge:
+                raise ConnectionError('DevLink console did not echo the liveness probe')
+            timeout = deadline - time.monotonic()
+        return self._request(command, body, run_id, timeout, generation)
+
+    def _request(self, command, body, run_id, timeout, generation):
         response = self.connection.request(Packet(command, REQUEST, OK, 0, run_id, bytes(body)),
-                                           timeout=timeout)
+                                           timeout=timeout, generation=generation)
         if response.status != OK:
             raise DevLinkError(command, response.status)
         return response.body
 
-    def event(self, command, body=b'', run_id=0):
-        self.connection.send(Packet(command, EVENT, OK, 0, run_id, bytes(body)))
+    def event(self, command, body=b'', run_id=0, *, generation=None):
+        self.connection.send(Packet(command, EVENT, OK, 0, run_id, bytes(body)), generation=generation)
 
     def tty_write(self, data):
         for offset in range(0, len(data), MAX_BODY):
             self.event(TTY_IN, data[offset:offset + MAX_BODY])
 
-    def upload(self, data, target=1, run_id=1, progress=None):
+    def upload(self, data, target=1, run_id=1, progress=None, *, generation=None):
         """BEGIN, streamed DATA events, END. The link and USB backpressure pace
         the stream; END confirms length and CRC. progress(sent, total)."""
+        self._upload(data, target, run_id, progress, generation)
+
+    def _upload(self, data, target, run_id, progress, generation=None):
         if not 0 < run_id <= 0xffffffff:
             raise ValueError('run ID must be nonzero u32')
         if target not in (1, 2, 3) or len(data) > 0xffffffff:
             raise ValueError('invalid target or file size')
-        self.request(BEGIN, struct.pack('<BII', target, len(data), zlib.crc32(data)), run_id)
+        if generation is None:
+            generation = self.connection.wait_generation()
+        self.request(BEGIN, struct.pack('<BII', target, len(data), zlib.crc32(data)), run_id,
+                     generation=generation)
         for offset in range(0, len(data), DATA_STEP):
             chunk = data[offset:offset + DATA_STEP]
-            self.event(DATA, struct.pack('<I', offset) + chunk, run_id)
+            self.event(DATA, struct.pack('<I', offset) + chunk, run_id, generation=generation)
             if progress:
                 progress(offset + len(chunk), len(data))
-        self.request(END, run_id=run_id, timeout=max(self.connection.timeout, 30.0))
+        self.request(END, run_id=run_id, timeout=max(self.connection.timeout, 30.0),
+                     generation=generation)
+        return generation
 
     def deploy(self, data, target=1, run_id=1, arguments=(), progress=None):
         encoded = encode_arguments(arguments)
-        self.upload(data, target, run_id, progress)
-        return self.request(EXECUTE, encoded, run_id)
+        generation = self._upload(data, target, run_id, progress)
+        return self.request(EXECUTE, encoded, run_id, generation=generation)
 
 
 class SimulatedLauncher:

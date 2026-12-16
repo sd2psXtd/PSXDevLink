@@ -49,13 +49,21 @@ bool dl_device_busy(const dl_device *device)
            device->link.tx_count;
 }
 
+static void discard_requests(dl_device *device)
+{
+    device->response_length = 0;
+    device->deferred = false;
+    if (device->response_ack == DL_RESPONSE_PENDING) {
+        device->response_ack = DL_RESPONSE_LOST;
+    }
+}
+
 void dl_device_disconnect(dl_device *device)
 {
     uint16_t rx_max = device->link.rx_max;
     dl_link_init(&device->link, DL_INITIATOR);
     device->link.rx_max = rx_max;
-    device->response_length = 0;
-    device->deferred = false;
+    discard_requests(device);
     device->rate = device->rate_standard;
     device->misses = 0;
 }
@@ -209,6 +217,9 @@ static void send_queued(dl_device *device)
 {
     if (device->response_length &&
         dl_link_queue(&device->link, device->response, device->response_length)) {
+        if (device->response_ack == DL_RESPONSE_PENDING) {
+            device->response_sequence = (uint16_t)(device->link.tx_base + device->link.tx_count - 1u);
+        }
         device->response_length = 0;
     }
     while (device->out_count && !device->response_length &&
@@ -287,11 +298,34 @@ bool dl_device_respond(dl_device *device, enum dl_app_status status, const void 
     return true;
 }
 
+bool dl_device_respond_tracked(dl_device *device, enum dl_app_status status, const void *body,
+                               size_t length)
+{
+    if (device->response_ack != DL_RESPONSE_NONE ||
+        !dl_device_respond(device, status, body, length)) {
+        return false;
+    }
+    device->response_ack = DL_RESPONSE_PENDING;
+    return true;
+}
+
+bool dl_device_finish_response(dl_device *device)
+{
+    bool acked = device->response_ack == DL_RESPONSE_ACKED;
+    if (device->response_ack == DL_RESPONSE_PENDING) {
+        dl_device_disconnect(device);
+    }
+    device->response_ack = DL_RESPONSE_NONE;
+    return acked;
+}
+
 /* Packets in order; stop at a request whose response cannot be queued yet. */
 static void dispatch(dl_device *device)
 {
     for (unsigned guard = 0;
-         guard < DL_LINK_SLOTS && !device->response_length && !device->deferred; ++guard) {
+         guard < DL_LINK_SLOTS && !device->response_length && !device->deferred &&
+             device->response_ack == DL_RESPONSE_NONE;
+         ++guard) {
         const uint8_t *raw;
         size_t length = dl_link_peek(&device->link, &raw);
         if (!length) {
@@ -343,6 +377,7 @@ static enum dl_poll_result poll(dl_device *device)
         return miss(device, DL_POLL_NO_ADAPTER);
     }
     bool was_active = device->link.active;
+    uint16_t tx_base = device->link.tx_base;
     if (device->rx[0] != DL_TURNAROUND ||
         !dl_link_complete(&device->link, device->tx, device->rx, exchanged)) {
         return miss(device, DL_POLL_BAD_FRAME);
@@ -353,6 +388,16 @@ static enum dl_poll_result poll(dl_device *device)
         /* The adapter ended the session (IDLE without session). */
         dl_device_disconnect(device);
         return DL_POLL_EXCHANGED;
+    }
+    if (was_active && !device->link.active) {
+        /* Link-level RESET keeps the session ID but drops its queues. */
+        discard_requests(device);
+        return DL_POLL_EXCHANGED;
+    }
+    if (device->response_ack == DL_RESPONSE_PENDING && !device->response_length &&
+        (uint16_t)(device->response_sequence - tx_base) <
+            (uint16_t)(device->link.tx_base - tx_base)) {
+        device->response_ack = DL_RESPONSE_ACKED;
     }
     if (!was_active && device->link.active && device->calibrate) {
         (void)dl_device_calibrate(device);

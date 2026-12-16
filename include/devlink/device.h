@@ -61,6 +61,13 @@ enum dl_poll_result {
     DL_POLL_EXCHANGED,
 };
 
+enum dl_response_ack {
+    DL_RESPONSE_NONE,
+    DL_RESPONSE_PENDING,
+    DL_RESPONSE_ACKED,
+    DL_RESPONSE_LOST,
+};
+
 struct dl_device {
     /* Configuration: set after init, before the first poll. */
     const char *identity;       /* GET_INFO reply; NULL passes GET_INFO to the handler */
@@ -84,6 +91,8 @@ struct dl_device {
     bool deferred;              /* a request waits for dl_device_respond */
     uint32_t polls, tty_dropped;
     uint16_t response_length;
+    enum dl_response_ack response_ack;
+    uint16_t response_sequence;
     uint16_t out_head, out_count, in_head, in_count;
     dl_packet pending;          /* header of the deferred request (no body) */
     uint8_t response[DL_PAYLOAD_MAX];
@@ -110,6 +119,13 @@ bool dl_device_busy(const dl_device *device);
 /* Answer the deferred request. False when none is deferred. */
 bool dl_device_respond(dl_device *device, enum dl_app_status status, const void *body,
                        size_t length);
+/* Answer a deferred request and hold further dispatch until the caller
+ * finishes waiting. `response_ack` tracks this response's link ACK. */
+bool dl_device_respond_tracked(dl_device *device, enum dl_app_status status, const void *body,
+                               size_t length);
+/* Release dispatch. If the response is still pending, drop its session
+ * so a timed-out response cannot be delivered later. True after an ACK. */
+bool dl_device_finish_response(dl_device *device);
 /* Send an event (application defined command). False when the link is
  * down or full; poll and retry. */
 bool dl_device_send_event(dl_device *device, uint16_t command, uint32_t run_id,

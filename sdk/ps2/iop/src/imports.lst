@@ -37,6 +37,7 @@ I_StartThread
 I_DelayThread
 I_GetThreadId
 I_GetSystemTime
+I_USec2SysClock
 thbase_IMPORTS_end
 
 thsemap_IMPORTS_start

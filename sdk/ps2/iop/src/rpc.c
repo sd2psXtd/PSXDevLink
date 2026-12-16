@@ -104,6 +104,12 @@ static void *call(int function, void *data, int length)
         put32(buffer, ok);
         break;
     }
+    case DL_PS2_EXECUTE_ACK: {
+        uint32_t ok = size >= 12 &&
+                      dl_inbox_execute_ack(get32(buffer), get32(buffer + 4), get32(buffer + 8));
+        put32(buffer, ok);
+        break;
+    }
     default:
         put32(buffer, 0);
         break;

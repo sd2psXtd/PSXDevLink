@@ -69,11 +69,15 @@ class SimulatedStream:
 
     # console side -----------------------------------------------------------
     def restart_console(self, session):
-        """A console reset: the program starts a new session."""
+        """Power cycle the console, possibly reusing its previous seed."""
         with self._lock:
-            self.console.start(session)
+            rebooted = Link(initiator=True, rx_max=self.console.rx_max)
+            rebooted.start(session)
+            self.console = rebooted
+            self._from_console.clear()
 
     def _poll(self):
+        starts = self.adapter.starts
         self.polls += 1
         console = self.console.prepare()
         adapter = self.adapter.prepare()
@@ -101,6 +105,11 @@ class SimulatedStream:
             self._from_console.popleft()
         # adapter bridge
         link = (self.adapter.active, self.adapter.session, self.adapter.peer_max)
+        if self.adapter.starts != starts:
+            self._to_console.clear()
+            if self._link and self._link[0]:
+                self._out += Record(USBKind.LINK, link_payload(False, 0, 0)).encode()
+                self._link = None
         if link != self._link:
             self._link = link
             self._out += Record(USBKind.LINK, link_payload(*link)).encode()

@@ -219,6 +219,21 @@ int dl_ee_respond(enum dl_app_status status, const void *body, size_t length)
     return answered;
 }
 
+int dl_ee_execute_ack(uint32_t session, const dl_packet *request)
+{
+    if (request->command != DL_CMD_EXECUTE || request->kind != DL_APP_REQUEST) {
+        return -1;
+    }
+    WaitSema(call_sema);
+    put32(call_buffer, session);
+    put32(call_buffer + 4, request->request_id);
+    put32(call_buffer + 8, request->run_id);
+    int result = call(DL_PS2_EXECUTE_ACK, 12, 4);
+    int acked = result ? result : (int)get32(call_buffer);
+    SignalSema(call_sema);
+    return acked;
+}
+
 int dl_ee_receive(dl_ee_batch *batch, uint32_t timeout_ms)
 {
     batch->count = batch->session = 0;

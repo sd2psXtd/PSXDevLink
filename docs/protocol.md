@@ -58,8 +58,10 @@ flags and window 0. `RESET` has no flags and window 0. `ACK` requires
 - **Session.** The console picks a fresh nonzero session ID and sends `HELLO`
   until the adapter answers with a `HELLO` of the same session (one exchange
   later). A `HELLO` with a new session resets the adapter's link state; a
-  repeated `HELLO` of the current session is answered again without clearing
-  anything (the PS1 rate calibration relies on this). An adapter `IDLE` with
+  repeated `HELLO` of the current session is answered without clearing state
+  until data has been accepted or acknowledged. After that, a same-session
+  `HELLO` with a nonzero window indicates a restart and clears link state;
+  a window-zero calibration probe preserves it. An adapter `IDLE` with
   session 0 ends the console's session. `RESET` from the adapter makes the
   console send `HELLO` again in the same session.
 - **Sliding window (go-back-N).** Each side keeps up to `DL_LINK_SLOTS`
@@ -119,16 +121,22 @@ through the next delimiter.
   first sends a `LINK` record with the current state, then the backlog, then
   live records. A `LINK` record follows every change of link state or
   session, in order with the data around it.
-- The console link runs without a host. Console packets that arrive while no
-  host holds the port go to a backlog (8 MB PSRAM, one packet per 256-byte
-  slot; oldest dropped when full) and are delivered first when a host opens
-  the port, like a USB Gecko keeps its FIFO. Records already in the USB
-  buffer when the host closes the port are lost.
-- Host packets are tagged with the USB connection and console session they
-  were sent in; packets for a closed port or an earlier session are dropped
-  before they reach the console. A session change never closes the port: the
-  host sees a new `LINK` record and fails requests still waiting for a
-  response.
+- The console link runs without a host. Only `TTY_OUT` events enter the
+  offline backlog. The adapter keeps up to 32768 packets in PSRAM or 32 in
+  RAM and drops the oldest when full. Bytes in USB buffers may be lost at
+  disconnect. Requests and responses are never replayed from this backlog.
+- After two seconds without a valid console exchange the adapter reports
+  `LINK` down. Polling can resume with the same session ID. Every down/up
+  transition or change of active session creates a new host generation.
+  Unresolved requests fail and an upload cannot continue across generations.
+  A response received before the transition remains valid.
+- The adapter discards unsent commands when the port closes or the link
+  stalls. An unacknowledged transmission forces a new handshake to avoid
+  retransmitting an old command. Its outcome is uncertain. Check console
+  state before retrying a state-changing operation.
+- The Python client randomizes the first request ID and verifies a fresh
+  `PING` echo before `UPLOAD_BEGIN`, `UPLOAD_ABORT`, `EXECUTE` and `RESET`.
+  It keeps the probe and command on the same link generation.
 
 ## Application packets
 
@@ -148,8 +156,8 @@ Packets are handled in order. C API: `include/devlink/app.h`.
 | `0x0101` | `UPLOAD_DATA` | event | u32 file offset, 1–219 file bytes, in order. A rejected chunk fails the run at `UPLOAD_END`. (Also accepted as a request; the response is the next offset.) |
 | `0x0102` | `UPLOAD_END` | request | empty; `OK` once length and CRC match |
 | `0x0103` | `UPLOAD_ABORT` | request | empty |
-| `0x0104` | `EXECUTE` | request | NUL-terminated UTF-8 arguments, up to 223 bytes; response: receipt. The console starts the program only after this response was acknowledged on the link. |
-| `0x0105` | `RESET` | request | empty; stops the running program and restarts the console loader after the response (PS2 loader; the PS1 loader answers `NOT_SUPPORTED`) |
+| `0x0104` | `EXECUTE` | request | NUL-terminated UTF-8 arguments, up to 223 bytes; PS-X EXE and EE ELF return a receipt before launch and wait for its link acknowledgement. IOP IRX loads first and returns the module ID and result (two little-endian 32-bit values). |
+| `0x0105` | `RESET` | request | empty; stops the running program and restarts the console loader after link acknowledgement of the response (PS2 loader; the PS1 loader answers `NOT_SUPPORTED`) |
 | `0x0200` | `TTY_OUT` | event | console output bytes (console to host) |
 | `0x0201` | `TTY_IN` | event | input bytes (host to console) |
 

@@ -18,11 +18,13 @@ enum {
     DELAY_ACTIVE_US = 200,
     DELAY_IDLE_US = 4000,
     DELAY_SEARCH_US = 20000,
+    RESPONSE_TIMEOUT_US = 1000000,
     POLL_PRIORITY = 0x50,
 };
 
 dl_device dl_dev;
 static int lock_sema = -1;
+static uint32_t response_timeout_ticks;
 
 void dl_lock(void)
 {
@@ -32,6 +34,18 @@ void dl_lock(void)
 void dl_unlock(void)
 {
     SignalSema(lock_sema);
+}
+
+static uint32_t clock_ticks(void)
+{
+    iop_sys_clock_t clock;
+    GetSystemTime(&clock);
+    return clock.lo;
+}
+
+static bool response_timed_out(uint32_t started)
+{
+    return clock_ticks() - started >= response_timeout_ticks;
 }
 
 /* ------------------------------------------------------------------ inbox */
@@ -69,6 +83,8 @@ static bool inbox_push(const dl_packet *packet)
 
 static uint32_t mailbox_ee;
 static uint32_t mailbox_message[4] __attribute__((aligned(16)));
+static bool reset_pending;
+static uint32_t reset_started;
 
 void dl_set_mailbox(uint32_t ee_address)
 {
@@ -96,6 +112,23 @@ static bool mailbox_post(uint32_t message)
     return id != 0;
 }
 
+/* Called after the poll returns, when a deferred RESET can be answered. */
+static void service_reset(void)
+{
+    if (!reset_pending) {
+        return;
+    }
+    if (dl_dev.deferred) {
+        (void)dl_device_respond_tracked(&dl_dev, DL_APP_OK, NULL, 0);
+        reset_started = clock_ticks();
+    }
+    if (dl_dev.response_ack == DL_RESPONSE_LOST || response_timed_out(reset_started) ||
+        (dl_dev.response_ack == DL_RESPONSE_ACKED && mailbox_post(DL_PS2_MAILBOX_RESET))) {
+        (void)dl_device_finish_response(&dl_dev);
+        reset_pending = false;
+    }
+}
+
 static enum dl_app_status handler(void *context, dl_device *device, const dl_packet *packet,
                                   uint8_t *reply, size_t *reply_length)
 {
@@ -103,9 +136,11 @@ static enum dl_app_status handler(void *context, dl_device *device, const dl_pac
     (void)device;
     (void)reply_length;
     if (reply && packet->command == DL_CMD_RESET && mailbox_ee) {
-        /* The EE loader waits before it resets the IOP, so the response
-         * still goes out. */
-        return mailbox_post(DL_PS2_MAILBOX_RESET) ? DL_APP_OK : DL_APP_BUSY;
+        if (packet->length) {
+            return DL_APP_INVALID;
+        }
+        reset_pending = true;
+        return DL_APP_DEFERRED;
     }
     if (!inbox.attached) {
         return reply ? DL_APP_NOT_SUPPORTED : DL_APP_OK;
@@ -157,6 +192,32 @@ void dl_inbox_detach(void)
     inbox.attached = false;
     inbox_clear();
     (void)dl_device_respond(&dl_dev, DL_APP_NOT_SUPPORTED, NULL, 0);
+}
+
+bool dl_inbox_execute_ack(uint32_t session, uint32_t request_id, uint32_t run_id)
+{
+    dl_lock();
+    if (dl_dev.link.session != session || dl_dev.pending.command != DL_CMD_EXECUTE ||
+        dl_dev.pending.request_id != request_id || dl_dev.pending.run_id != run_id ||
+        !dl_device_respond_tracked(&dl_dev, DL_APP_OK, NULL, 0)) {
+        dl_unlock();
+        return false;
+    }
+
+    uint32_t started = clock_ticks();
+    while (dl_dev.response_ack == DL_RESPONSE_PENDING && !response_timed_out(started)) {
+        dl_unlock();
+        DelayThread(1000);
+        dl_lock();
+    }
+    bool acked = dl_device_finish_response(&dl_dev);
+    if (acked) {
+        dl_inbox_detach();
+    } else if (!dl_device_linked(&dl_dev)) {
+        inbox_clear();
+    }
+    dl_unlock();
+    return acked;
 }
 
 static void put16(uint8_t *p, uint32_t value)
@@ -233,18 +294,21 @@ static void poll_thread(void *argument)
     (void)argument;
     for (;;) {
         dl_lock();
-        if (INBOX_SLOTS - inbox.count < DL_LINK_SLOTS) {
+        if (INBOX_SLOTS - inbox.count < DL_LINK_SLOTS &&
+            dl_dev.response_ack == DL_RESPONSE_NONE) {
             dl_unlock();
             DelayThread(1000);
             continue;
         }
         uint16_t next_rx = dl_dev.link.next_rx;
         uint32_t session = dl_dev.link.session;
+        bool linked = dl_device_linked(&dl_dev);
         enum dl_poll_result result = dl_device_poll(&dl_dev);
-        if (dl_dev.link.session != session) {
+        service_reset();
+        if (dl_dev.link.session != session || (linked && !dl_device_linked(&dl_dev))) {
             inbox_clear();
         }
-        bool active = dl_device_busy(&dl_dev) || dl_dev.link.next_rx != next_rx;
+        bool active = dl_device_busy(&dl_dev) || reset_pending || dl_dev.link.next_rx != next_rx;
         dl_unlock();
         DelayThread(result == DL_POLL_NO_ADAPTER ? DELAY_SEARCH_US
                     : active                     ? DELAY_ACTIVE_US
@@ -284,6 +348,8 @@ int _start(int argc, char *argv[])
     iop_sys_clock_t clock;
     GetSystemTime(&clock);
     dl_device_init(&dl_dev, dl_sio2_exchange, NULL, clock.lo ^ clock.hi);
+    USec2SysClock(RESPONSE_TIMEOUT_US, &clock);
+    response_timeout_ticks = clock.lo;
     dl_dev.slot = slot;
     dl_dev.gap = 0;
     dl_dev.identity = "PS2 DevLink (IOP)";

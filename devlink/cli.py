@@ -165,20 +165,24 @@ def main(argv=None):
                     sys.stderr.flush()
 
             t0 = time.perf_counter()
-            client.upload(data, target, args.run_id, progress)
+            generation = connection.wait_generation()
+            client.upload(data, target, args.run_id, progress, generation=generation)
             seconds = time.perf_counter() - t0
             if not args.json and sys.stderr.isatty():
                 sys.stderr.write('\r')
             result.update(bytes=len(data), seconds=round(seconds, 2),
                           kib_s=round(len(data) / 1024 / max(seconds, 1e-6), 1))
             if args.command == 'run':
-                result['receipt'] = client.request(EXECUTE, encode_arguments(args.arg),
-                                                   args.run_id).decode('utf-8', 'replace')
+                receipt = client.request(EXECUTE, encode_arguments(args.arg), args.run_id,
+                                         generation=generation)
+                result['receipt'] = receipt.decode('utf-8', 'replace')
                 if args.tty is None:
                     time.sleep(0.25)  # keep the port open until the console takes the ACK
         elif args.command == 'reset':
-            client.request(RESET)
-            time.sleep(0.25)  # keep the port open until the console takes the ACK
+            generation = connection.wait_generation()
+            client.request(RESET, generation=generation)
+            if not args.sim:
+                connection.wait_generation_change(generation)
         elif args.command == 'send':
             text = args.text.encode() + (b'' if args.no_newline else b'\n')
             client.tty_write(text)

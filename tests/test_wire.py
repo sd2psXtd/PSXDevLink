@@ -4,7 +4,7 @@ import unittest
 import zlib
 
 from devlink.app import Client, SimulatedLauncher, GET_STATUS, PING
-from devlink.frame import Frame, Kind, PAYLOAD_SIZE, peek_length
+from devlink.frame import ACK_VALID, Frame, Kind, PAYLOAD_SIZE, peek_length
 from devlink.link import Link
 from devlink.simulator import SimulatedStream, simulated_connection
 from devlink.connection import Connection
@@ -95,6 +95,19 @@ class WireTests(unittest.TestCase):
             self.assertEqual(connection.wait_session_change(5), 6)
             self.assertEqual(client.request(PING, b"b"), b"b")
 
+    def test_console_restarts_with_same_seed(self):
+        stream = SimulatedStream(SimulatedLauncher(), session=5)
+        with Connection(stream, timeout=2.0) as connection:
+            client = Client(connection)
+            generation = connection.wait_generation()
+            self.assertEqual(client.request(PING, b"before"), b"before")
+            stream.restart_console(5)
+            connection.wait_generation_change(generation)
+            self.assertEqual(connection.wait_link(), 5)
+            with self.assertRaises(ConnectionError):
+                client.request(PING, b"stale", generation=generation)
+            self.assertEqual(client.request(PING, b"after"), b"after")
+
     def test_timeout_without_console(self):
         stream = SimulatedStream(SimulatedLauncher(), fault=lambda *_: None)
         with Connection(stream, timeout=0.3) as connection:
@@ -103,6 +116,44 @@ class WireTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
+    def test_same_session_hello_restart_and_calibration(self):
+        adapter = Link(initiator=False)
+        hello = Frame(Kind.HELLO, 9, window=8).encode()
+        probe = Frame(Kind.HELLO, 9, window=0).encode()
+
+        def receive(wire):
+            self.assertTrue(adapter.complete(adapter.prepare(), wire))
+
+        receive(hello)
+        self.assertTrue(adapter.queue(b"queued"))
+        receive(hello)  # Retransmitted handshake before data flowed.
+        self.assertEqual(adapter.pending, 1)
+        receive(Frame(Kind.DATA, 9, payload=b"old", window=8).encode())
+        receive(probe)
+        self.assertEqual(adapter.pending, 1)
+        self.assertEqual(adapter._next_rx, 1)
+        receive(hello)
+        self.assertTrue(adapter.active)
+        self.assertEqual(adapter.pending, 0)
+        self.assertEqual(adapter.take(), b"")
+        receive(Frame(Kind.DATA, 9, payload=b"new", window=8).encode())
+        self.assertEqual(adapter.take(), b"new")
+
+    def test_acknowledged_outbound_data_establishes_session(self):
+        adapter = Link(initiator=False)
+        hello = Frame(Kind.HELLO, 9, window=8).encode()
+        self.assertTrue(adapter.complete(adapter.prepare(), hello))
+        self.assertTrue(adapter.complete(adapter.prepare(),
+                                         Frame(Kind.IDLE, 9, window=8).encode()))
+        self.assertTrue(adapter.queue(b"sent"))
+        sent = adapter.prepare()
+        self.assertEqual(Frame.decode(sent).kind, Kind.DATA)
+        ack = Frame(Kind.ACK, 9, acknowledgement=0, flags=ACK_VALID, window=8).encode()
+        self.assertTrue(adapter.complete(sent, ack))
+        self.assertTrue(adapter.queue(b"stale"))
+        self.assertTrue(adapter.complete(adapter.prepare(), hello))
+        self.assertEqual(adapter.pending, 0)
+
     def test_window_and_receive_limit(self):
         console, adapter = Link(initiator=True, rx_max=64), Link(initiator=False)
         console.start(9)

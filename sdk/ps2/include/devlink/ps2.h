@@ -44,11 +44,15 @@ enum dl_ps2_call {
     DL_PS2_RESPOND = 7,
     /* in: u32 EE address of a 16-byte, 64-byte aligned mailbox (0: none);
      * out: status. With a mailbox set, the module answers the host's RESET
-     * request (DL_CMD_RESET) itself and then writes DL_PS2_MAILBOX_RESET
-     * to the mailbox's first word by SIF DMA, with the EE-side SIF0
-     * interrupt. A loader can so be reset while the program it started owns
+     * request (DL_CMD_RESET) itself and waits for the link ACK before writing
+     * DL_PS2_MAILBOX_RESET to the mailbox's first word by SIF DMA, with the
+     * EE-side SIF0 interrupt. A loader can be reset while the program it started owns
      * the EE's SIF RPC state (ps2link's model). */
     DL_PS2_SET_MAILBOX = 8,
+    /* in: u32 session, u32 request ID, u32 run ID; out: u32 1 if the matching
+     * EXECUTE response was acknowledged and the EE client detached, 0 on
+     * a request mismatch, lost session or timeout. */
+    DL_PS2_EXECUTE_ACK = 9,
     /* RECV server. in: u32 timeout in ms (0: wait forever);
      * out: u32 count, u32 session the packets belong to, then per packet
      * u16 length and the encoded packet (dl_packet_decode), packed. A new

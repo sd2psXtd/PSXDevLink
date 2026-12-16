@@ -115,11 +115,15 @@ A started program's crt0 sets up its own copy of libkernel: its
 `SifInitRpc` moves the IOP's SIF command buffer to the program, and its timer
 setup takes over the alarms `DelayThread` sleeps on. The loader therefore:
 
-- answers `EXECUTE`, detaches from the module and only then starts the
-  program; afterwards it makes no SIF RPC call and does not sleep on timers
+- prepares the EE thread, waits for the adapter to acknowledge the exact
+  `EXECUTE` response sequence and detaches before starting the program.
+  If the link drops or the one-second wait expires, the loader discards
+  the dormant thread. The receipt alone does not confirm a successful launch.
+  Once the program starts, the loader makes no SIF RPC call and does not sleep on timers
   (busy waits on the CPU cycle counter);
 - registers a 64-byte mailbox with the module (`DL_PS2_SET_MAILBOX`). The
-  module answers a host `RESET` itself and writes `DL_PS2_MAILBOX_RESET` there
+  module answers a host `RESET` itself and waits up to one second for its
+  link acknowledgement before writing `DL_PS2_MAILBOX_RESET` there
   by SIF DMA; the loader's own SIF0 DMA handler wakes its reset thread
   (priority 0), which deletes the program's threads, resets the IOP and
   restarts the loader (ps2link's model);

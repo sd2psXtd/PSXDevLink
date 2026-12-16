@@ -21,6 +21,7 @@ typedef struct {
     unsigned drop_every;    /* corrupt every n-th exchange (0: never) */
     unsigned exchanges, corrupted, max_length;
     bool unplugged;
+    bool reset_next;
     const uint8_t *tx;
     size_t tx_length, offset;
     uint8_t *rx;
@@ -50,7 +51,14 @@ static size_t exchange(void *context, unsigned slot, uint16_t reload, const uint
         return reload + 2u < a->fastest ? 0 : tx_length; /* garbage or no ACK */
     }
     uint8_t reply[DL_FRAME_MAX];
-    size_t reply_length = dl_link_prepare(&a->link, reply);
+    size_t reply_length;
+    if (a->reset_next) {
+        dl_frame reset = {.type = DL_RESET, .session = a->link.session};
+        reply_length = dl_frame_encode(&reset, DL_TURNAROUND, reply);
+        a->reset_next = false;
+    } else {
+        reply_length = dl_link_prepare(&a->link, reply);
+    }
     a->tx = tx;
     a->tx_length = tx_length;
     a->rx = rx;
@@ -333,6 +341,74 @@ static void test_deferred(void)
     CHECK(expected == 3 && !device.deferred);
 }
 
+static void test_response_ack(void)
+{
+    static adapter a;
+    static dl_device device;
+    dl_link_init(&a.link, DL_RESPONDER);
+    a.slot = 1;
+    dl_device_init(&device, exchange, &a, 14);
+    device.gap = 0;
+    device.handler = handler;
+    for (unsigned i = 0; i < 10 && !dl_device_linked(&device); ++i) {
+        (void)dl_device_poll(&device);
+    }
+    CHECK(dl_device_linked(&device));
+
+    (void)dl_device_poll(&device); /* consume the duplicate HELLO reply */
+
+    /* Earlier output wraps the sequence before the tracked response. */
+    a.link.next_rx = device.link.tx_base = device.link.tx_next = device.link.tx_high = 0xfffe;
+    device.link.tx_limit = (uint16_t)(device.link.tx_base + DL_LINK_SLOTS);
+    CHECK(dl_device_send_event(&device, DL_CMD_TTY_OUT, 0, "a", 1));
+    CHECK(dl_device_send_event(&device, DL_CMD_TTY_OUT, 0, "b", 1));
+
+    uint8_t raw[DL_PAYLOAD_MAX];
+    dl_packet deferred = {0x7002, DL_APP_REQUEST, DL_APP_OK, 1, 9, NULL, 0};
+    dl_packet ping = {DL_CMD_PING, DL_APP_REQUEST, DL_APP_OK, 2, 9, NULL, 0};
+    CHECK(dl_link_queue(&a.link, raw, dl_packet_encode(&deferred, raw)));
+    CHECK(dl_link_queue(&a.link, raw, dl_packet_encode(&ping, raw)));
+    (void)dl_device_poll(&device);
+    CHECK(dl_device_respond_tracked(&device, DL_APP_OK, NULL, 0));
+    (void)dl_device_poll(&device);
+    CHECK(device.link.tx_base == 0xffff && device.response_ack == DL_RESPONSE_PENDING);
+    (void)dl_device_poll(&device);
+    CHECK(device.link.tx_base == 0 && device.response_ack == DL_RESPONSE_PENDING);
+    (void)dl_device_poll(&device);
+    CHECK(device.link.tx_base == 1 && device.response_ack == DL_RESPONSE_ACKED);
+    CHECK(device.link.rx_count == 1);
+    CHECK(dl_device_finish_response(&device));
+    (void)dl_device_poll(&device);
+    CHECK(device.link.rx_count == 0);
+
+    /* A link-level RESET drops an in-flight response even with the same ID. */
+    ++deferred.request_id;
+    CHECK(dl_link_queue(&a.link, raw, dl_packet_encode(&deferred, raw)));
+    (void)dl_device_poll(&device);
+    CHECK(dl_device_respond_tracked(&device, DL_APP_OK, NULL, 0));
+    (void)dl_device_poll(&device);
+    CHECK(device.response_ack == DL_RESPONSE_PENDING);
+    a.reset_next = true;
+    (void)dl_device_poll(&device);
+    CHECK(device.link.session == 15 && !dl_device_linked(&device));
+    CHECK(device.response_ack == DL_RESPONSE_LOST && !dl_device_finish_response(&device));
+
+    for (unsigned i = 0; i < 10 && !dl_device_linked(&device); ++i) {
+        (void)dl_device_poll(&device);
+    }
+    CHECK(dl_device_linked(&device));
+
+    (void)dl_device_poll(&device); /* consume the duplicate HELLO reply */
+
+    /* Finish on timeout cancels a response still waiting to go out. */
+    ++deferred.request_id;
+    CHECK(dl_link_queue(&a.link, raw, dl_packet_encode(&deferred, raw)));
+    (void)dl_device_poll(&device);
+    CHECK(dl_device_respond_tracked(&device, DL_APP_OK, NULL, 0));
+    CHECK(!dl_device_finish_response(&device));
+    CHECK(!device.link.session && !dl_device_busy(&device));
+}
+
 /* PS2 transport: every exchange clocks DL_FRAME_MAX bytes, the bytes after
  * the adapter's frame are zero, and there is no rate calibration. */
 static size_t exchange_ps2(void *context, unsigned slot, uint16_t rate, const uint8_t *tx,
@@ -377,6 +453,7 @@ int main(void)
     test_handler_tty_and_loss();
     test_streaming_rate();
     test_deferred();
+    test_response_ack();
     test_ps2_exchange();
     puts("device tests passed");
     return 0;

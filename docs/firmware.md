@@ -81,26 +81,19 @@ earlier prototypes were built on `feat/mmce_fs` at
 - DevLink Mode keeps the normal serial console (CDC 0, log and commands,
   picotool reset interface) and adds a second CDC port for DevLink records
   (CDC 1, interface string "PSX DevLink"; `usbmodem…4` on macOS). It is
-  entered with `set mode devlink [ps1|ps2]` on the console, has no menu
-  entry, and stays saved until `set mode ps1|ps2` (sd2psx `feature/v2`,
-  254ea3b). DTR on the data port opens the connection and the host waits
-  for link-up. A USB disconnect or console session replacement invalidates
-  queued traffic. If the console session changes while DTR is still asserted
-  the host must reopen the port. MCA and MSC use their own profiles.
-- Buffers (sd2psx `feature/v2`, 2026-12-08): the bridge queues, link state
-  and frame buffers (24 KB) live in the card image buffer, which DevLink mode
-  does not use (`bigmem` on PSRAM builds, `cache` otherwise;
-  `src/devlink/shared.h`), and are cleared when the mode ends. Firmware RAM
-  is 84 % instead of 93 %.
-- Backlog: console-to-host records that arrive while no host has the data
-  port open are kept in PSRAM (32768 slots of 256 bytes, 8 MB) and delivered
-  first on the next connection; without PSRAM, 32 records in RAM. Each slot
-  is one DMA with a 2 ms timeout; a PSRAM failure disables the backlog
-  instead of stalling core 0. PSRAM is initialised in DevLink mode for this.
+  entered with **USB Mode → DevLink** or `set mode devlink [ps1|ps2]` on
+  the console. DTR opens the connection. The host can keep the port open
+  across session changes and receives a down/up pair even when the console
+  reuses its session ID. A two-second polling stall reports link-down.
+- The bridge queues, link state and frame buffers share 24 KB of card image
+  memory with the fallback TTY backlog. DevLink clears this memory on exit.
+- Only TTY output is replayed. PSRAM holds 32768 slots of 256 bytes. A DMA
+  timeout after 2 ms drops the PSRAM backlog and switches to 32 RAM slots
+  for the rest of the session.
 
 ## Build the firmware
 
-From a checkout of the sd2psXtd firmware on `feature/v2`, with CMake, Ninja,
+From a checkout of the sd2psXtd firmware on `develop`, with CMake, Ninja,
 Arm GNU Toolchain and `picotool` available:
 
 ```sh

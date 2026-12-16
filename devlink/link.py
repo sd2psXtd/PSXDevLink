@@ -17,6 +17,7 @@ class Link:
         self.initiator = initiator
         self.slots = slots
         self.rx_max = rx_max
+        self.starts = 0  # responder sessions, preserved across link resets
         self.reset()
 
     def reset(self):
@@ -24,6 +25,7 @@ class Link:
         self.active = False
         self._hello_reply = False
         self._has_ack = False
+        self._established = False
         self.peer_max = PAYLOAD_SIZE
         self.exchanges = 0
         self._tx = deque()            # unacknowledged payloads, oldest = tx_base
@@ -81,6 +83,7 @@ class Link:
         for _ in range(released):
             self._tx.popleft()
         self._tx_base = nxt
+        self._established = True
         if _distance(self._tx_next, self._tx_base) < 0:
             self._tx_next = self._tx_base
 
@@ -105,9 +108,12 @@ class Link:
             return False
         if frame.kind == Kind.HELLO:
             if not self.initiator:
-                if frame.session != self.session:
+                restarted = (frame.session == self.session and frame.window
+                             and self._established)
+                if frame.session != self.session or restarted:
                     self.reset()
                     self.session = frame.session
+                    self.starts += 1
                 self._hello_reply = True
             elif frame.session != self.session:
                 return False
@@ -141,6 +147,7 @@ class Link:
             self._rx.append(frame.payload)
             self._next_rx = (self._next_rx + 1) & 0xFFFF
             self._has_ack = True
+            self._established = True
         if (_distance(self._tx_high, self._tx_base) > 0
                 and self.exchanges - self._sent_at.get(self._tx_base, 0) >= 2):
             self._tx_next = self._tx_base

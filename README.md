@@ -8,7 +8,7 @@ PC through a dedicated USB CDC connection.
 | Component | Available |
 | --- | --- |
 | Protocol | [v1](docs/protocol.md): variable-length frames, go-back-N link window, application packets with TTY. Portable C and Python codecs, simulator, golden vectors, C/Python interop test. |
-| Firmware | sd2psx `feature/v2` has a **DevLink** boot mode (PS1 or PS2 transport) with fast ACK, a second CDC data port and a PSRAM backlog. See the [firmware notes](docs/firmware.md). |
+| Firmware | sd2psx `develop` has a **DevLink** USB mode (PS1 or PS2 transport) with fast ACK, a second CDC data port and a PSRAM backlog. See the [firmware notes](docs/firmware.md). |
 | PS1 SDK | [`dl_device` device](docs/ps1-sdk.md) for any PS1 program: link, rate calibration, TTY in/out, request handler, events. |
 | PS1 | Console loader (PS-X EXE and mid-boot cheat-cartridge ROM with on-screen log and BOOT.EXE/BIOS fallback) lives in its own repository, `ps1-devlink-loader`. |
 | PS2 SDK | [`devlink.irx`](docs/ps2-sdk.md) IOP module (SIO2 through sio2man, `tty` driver, SIF RPC), `libdevlink` EE client, `devlink-loader.elf` (ps2link counterpart: EE ELF and IRX upload, run, reset) and a TTY example. Tested on a retail PS2: link, ELF run, TTY, repeated run/reset. |

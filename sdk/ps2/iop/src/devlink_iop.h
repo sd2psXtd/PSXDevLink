@@ -26,6 +26,9 @@ void dl_inbox_fill_status(dl_ps2_status *status);
 bool dl_inbox_attach(const char *identity);
 void dl_inbox_detach(void);
 void dl_set_mailbox(uint32_t ee_address);
+/* Acknowledge the matching EE EXECUTE and detach after the link ACK. Takes
+ * the lock itself and leaves the poll thread running while it waits. */
+bool dl_inbox_execute_ack(uint32_t session, uint32_t request_id, uint32_t run_id);
 /* Copies queued packets into `out` (DL_PS2_RECV layout); waits up to
  * timeout_ms (0: forever) for the first one. Takes the lock itself. */
 size_t dl_inbox_receive(uint8_t *out, size_t capacity, uint32_t timeout_ms);
