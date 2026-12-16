@@ -12,7 +12,7 @@ target_include_directories(devlink_firmware PUBLIC platform/firmware)
 target_link_libraries(devlink_firmware PUBLIC devlink)
 
 # PS1 SDK (console side). ps1_sio0.c is PS1 target code and is only built
-# by PS1 projects; the loader lives in the ps1-devlink-loader repository.
+# by PS1 projects; the loader is built separately from sdk/ps1/loader.
 add_library(devlink_ps1 STATIC sdk/ps1/src/ps1.c)
 target_include_directories(devlink_ps1 PUBLIC sdk/ps1/include)
 target_link_libraries(devlink_ps1 PUBLIC devlink)

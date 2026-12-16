@@ -3,7 +3,7 @@
 The PS1 SDK is the console side of DevLink as a small C library. Any PS1
 program can link it to talk to the host through a DevLink adapter: print to
 the host terminal, read typed input, answer requests, and send its own
-events. The DevLink loader (separate `ps1-devlink-loader` repository) is built on it.
+events. The DevLink loader in [sdk/ps1/loader](../sdk/ps1/loader) is built on it.
 
 The device itself (`dl_device`) is console independent; the PS2 module
 `devlink.irx` runs the same code over SIO2 ([PS2 SDK](ps2-sdk.md)). The PS1

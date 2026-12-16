@@ -11,3 +11,5 @@ __pycache__/
 /sdk/ps2/ee/lib/
 /sdk/ps2/iop/irx/
 /sdk/ps2/**/*.elf
+
+/dist/

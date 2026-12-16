@@ -1,0 +1,78 @@
+name: DevLink
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Commit the release checksums, tag main and publish a prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce
+          ref: 2bce8cd83a3e4969693e6a754cb7a46bdbf26600
+          path: build/ps1-mmce
+          persist-credentials: false
+      - name: Test protocol and host, cross-build both consoles and verify release files
+        run: bash tools/build_release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devlink
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: devlink-publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: devlink
+          path: dist
+      - name: Commit the manifest and publish the verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(sed -nE 's/^project\(PSXDevLink VERSION ([0-9]+\.[0-9]+\.[0-9]+) LANGUAGES C\)$/v\1/p' CMakeLists.txt)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          (cd dist && sha256sum --check SHA256SUMS)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          manifest="releases/$tag/SHA256SUMS"
+          if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
+            # A rerun may resume after the atomic push, but never replace a tag.
+            git fetch origin "refs/tags/$tag:refs/tags/$tag" --depth=2
+            test "$(git rev-parse "$tag^")" = "$GITHUB_SHA"
+            git show "$tag:$manifest" | cmp - dist/SHA256SUMS
+          else
+            mkdir -p "releases/$tag"
+            cp dist/SHA256SUMS "$manifest"
+            git add "$manifest"
+            git commit -m "Record DevLink $tag release checksums"
+            git tag -a "$tag" -m "DevLink $tag"
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          fi
+          gh release create "$tag" dist/* --verify-tag --prerelease --latest=false \
+            --title "DevLink $tag" --notes-file RELEASE.md

@@ -7,6 +7,9 @@ EE_BIN = devlink-loader.elf
 EE_OBJS = obj/entry.o obj/main.o obj/elf_preflight.o obj/frame.o obj/sio2man_irx.o obj/devlink_irx.o
 EE_INCS += -I$(DL_ROOT)/include -I../include -I$(DL_ROOT)/platform/ps2
 EE_CFLAGS += -std=gnu99 -Wextra -Werror -Os -MMD -MP -DDL_DATA_BACKUP=0x10000
+ifdef DEVLINK_VERSION
+EE_CFLAGS += -DDL_LOADER_VERSION=\"$(DEVLINK_VERSION)\"
+endif
 EE_LDFLAGS += -L../ee/lib -s -Wl,-e,_dl_entry
 EE_LIBS += -ldevlink -ldebug -lpatches
 EE_LINKFILE = obj/linkfile
